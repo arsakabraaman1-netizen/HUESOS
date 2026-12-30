@@ -1,0 +1,98 @@
+name: HUESOS Windows x64
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      MSA_CLIENT_ID: ${{ vars.MSA_CLIENT_ID }}
+      CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v5
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Qt 6.8.1
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.1'
+          arch: win64_msvc2022_64
+          modules: qt5compat qtimageformats qtnetworkauth
+          cache: true
+
+      - name: Initialize MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          vsversion: '2022'
+          arch: amd64
+
+      - name: Install Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+
+      - name: Prepare vcpkg
+        shell: pwsh
+        run: |
+          $vcpkg = Join-Path $env:RUNNER_TEMP 'vcpkg'
+          git clone https://github.com/microsoft/vcpkg $vcpkg
+          if ($LASTEXITCODE -ne 0) { throw 'Could not clone vcpkg' }
+          & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
+          if ($LASTEXITCODE -ne 0) { throw 'Could not bootstrap vcpkg' }
+          "VCPKG_ROOT=$vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Configure HUESOS
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G Ninja `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            "-DCMAKE_PREFIX_PATH=C:/Qt/6.8.1/msvc2022_64" `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
+            -DLauncher_ENABLE_JAVA_DOWNLOADER=ON `
+            "-DLauncher_MSA_CLIENT_ID=$env:MSA_CLIENT_ID" `
+            "-DLauncher_CURSEFORGE_API_KEY=$env:CURSEFORGE_API_KEY"
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
+
+      - name: Assemble portable folder
+        shell: pwsh
+        run: |
+          cmake --install build --prefix dist
+          if ($LASTEXITCODE -ne 0) { throw 'CMake install failed' }
+
+          if (!(Test-Path 'dist/HUESOS.exe')) {
+            Get-ChildItem build -Recurse -Filter '*.exe' | Select-Object -ExpandProperty FullName
+            throw 'HUESOS.exe was not found after installation'
+          }
+
+          Copy-Item 'background.png' 'dist/background.png' -Force
+          windeployqt --release --compiler-runtime --no-translations 'dist/HUESOS.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed' }
+
+          Compress-Archive -Path 'dist/*' -DestinationPath 'HUESOS-Windows-x64.zip' -Force
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v5
+        with:
+          name: HUESOS-Windows-x64
+          path: HUESOS-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
